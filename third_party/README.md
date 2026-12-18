@@ -20,3 +20,22 @@ tests. Run them explicitly:
 ```sh
 (cd third_party/mautrix-go && go test -tags goolm ./bridgev2/matrix)
 ```
+
+# Local slackgo source
+
+`slackgo/` is selected by the root `go.mod` replacement of
+`github.com/slack-go/slack`. Its upstream source is
+`github.com/beeper/slackgo v0.0.0-20261029160706-43f4ff488d4b`, commit
+`43f4ff488d4b4c4f42acde3c39db6a63ff14141f`, without `examples/`, `.github/`,
+`logo.png`, `Makefile`, `mise.toml` and `CONTRIBUTING.md`.
+
+The one local change is in `block_rich_text.go`: a table block's cells decode
+as `RichTextBlock`, and Slack also sends plain `raw_text` and `raw_number`
+cells there. Their text (or a number's value) is kept as a one-section rich
+text, where upstream drops it. `TestTableBlockPlainCells` in
+`block_table_test.go` covers it. Carry the patch forward when refreshing the
+library. Run its tests explicitly:
+
+```sh
+(cd third_party/slackgo && go test .)
+```

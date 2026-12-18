@@ -225,3 +225,29 @@ func TestSlackDataTableBlockBecomesHTMLTable(t *testing.T) {
 		t.Fatalf("unexpected formatted body: %q", part.Content.FormattedBody)
 	}
 }
+
+// Slack also sends plain cells in a table: raw_text, and raw_number, which
+// shows its text when it has one and its value otherwise.
+func TestSlackTableBlockKeepsPlainCells(t *testing.T) {
+	var blocks slack.Blocks
+	if err := json.Unmarshal([]byte(`[{"type":"table","rows":[
+		[{"type":"raw_text","text":"Item"},{"type":"raw_text","text":"Cost"}],
+		[{"type":"raw_text","text":"Standard"},{"type":"raw_text","text":"$42.00"}],
+		[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"Rich"}]}]},{"type":"raw_number","value":7.5}]
+	]}]`), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	part, err := testMessageConverter().slackBlocksToMatrix(context.Background(), nil, nil, blocks, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<table><thead><tr><th>Item</th><th>Cost</th></tr></thead><tbody><tr><td>Standard</td><td>$42.00</td></tr><tr><td>Rich</td><td>7.5</td></tr></tbody></table>"
+	if part.Content.FormattedBody != want {
+		t.Fatalf("unexpected formatted body: %q", part.Content.FormattedBody)
+	}
+	for _, line := range []string{"Item | Cost |", "Standard | $42.00 |", "Rich | 7.5 |"} {
+		if !strings.Contains(part.Content.Body, line) {
+			t.Fatalf("plain body lacks %q: %q", line, part.Content.Body)
+		}
+	}
+}
