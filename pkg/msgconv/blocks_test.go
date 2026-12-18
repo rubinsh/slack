@@ -2,7 +2,9 @@ package msgconv
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/slack-go/slack"
@@ -157,6 +159,69 @@ func TestSlackBlocksToMatrixMessageMentionPermalink(t *testing.T) {
 	}
 	expectedHTML := `take a look at <a href="https://example.slack.com/archives/C123/p1234567890123456">testbot in #general</a>`
 	if part.Content.FormattedBody != expectedHTML {
+		t.Fatalf("unexpected formatted body: %q", part.Content.FormattedBody)
+	}
+}
+
+// A message written in Slack with a table: text, the table, more text. Slack
+// sends the table as a "table" block whose cells are rich text.
+const slackTableMessage = `[
+	{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"The price difference:"}]}]},
+	{"type":"table","rows":[
+		[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"Sync","style":{"bold":true}}]}]},
+		 {"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"Total"}]}]}],
+		[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"Dec 1 <estimate>"}]}]},
+		 {"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"$38,764.71"}]}]}]
+	]},
+	{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"This looks good?"}]}]}
+]`
+
+func TestSlackTableBlockBecomesHTMLTable(t *testing.T) {
+	var blocks slack.Blocks
+	if err := json.Unmarshal([]byte(slackTableMessage), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	part, err := testMessageConverter().slackBlocksToMatrix(context.Background(), nil, nil, blocks, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := part.Content.FormattedBody
+	if strings.Contains(html, "unsupported") {
+		t.Fatalf("table reported as unsupported: %q", html)
+	}
+	for _, want := range []string{
+		"<table><thead><tr><th><strong>Sync</strong></th><th>Total</th></tr></thead>",
+		"<tbody><tr><td>Dec 1 &lt;estimate&gt;</td><td>$38,764.71</td></tr></tbody></table>",
+		"The price difference:",
+		"This looks good?",
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("formatted body lacks %q: %q", want, html)
+		}
+	}
+	if strings.Contains(html, "<p><table>") {
+		t.Fatalf("table wrapped in a paragraph: %q", html)
+	}
+	// The plain body keeps each row on its own line, its cells apart.
+	if !strings.Contains(part.Content.Body, "Dec 1 <estimate> | $38,764.71 |") || !strings.Contains(part.Content.Body, "\nDec 1") {
+		t.Fatalf("plain body runs the table together: %q", part.Content.Body)
+	}
+}
+
+func TestSlackDataTableBlockBecomesHTMLTable(t *testing.T) {
+	var blocks slack.Blocks
+	if err := json.Unmarshal([]byte(`[{"type":"data_table","caption":"Costs","rows":[
+		[{"type":"raw_text","text":"Item"},{"type":"raw_text","text":"Cost"}],
+		[{"type":"raw_text","text":"Sync"},{"type":"raw_number","value":2672.27}]
+	]}]`), &blocks); err != nil {
+		t.Fatal(err)
+	}
+	part, err := testMessageConverter().slackBlocksToMatrix(context.Background(), nil, nil, blocks, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<table><caption>Costs</caption><thead><tr><th>Item</th><th>Cost</th></tr></thead><tbody><tr><td>Sync</td><td>2672.27</td></tr></tbody></table>"
+	if !strings.Contains(part.Content.FormattedBody, want) {
 		t.Fatalf("unexpected formatted body: %q", part.Content.FormattedBody)
 	}
 }
