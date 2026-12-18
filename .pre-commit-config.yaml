@@ -20,6 +20,8 @@ repos:
         args:
           - "--hook:ignore-dir=third_party"
       - id: go-staticcheck-repo-mod
+        args:
+          - "--hook:ignore-dir=third_party"
       - id: go-mod-tidy
 
   - repo: https://github.com/beeper/pre-commit-go
