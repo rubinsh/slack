@@ -384,6 +384,22 @@ func (mc *MessageConverter) renderSlackBlock(ctx context.Context, block slack.Bl
 		var buf strings.Builder
 		mc.renderSlackRichTextElements(ctx, b.Elements, mentions, 0, &buf)
 		return format.UnwrapSingleParagraph(buf.String()), false
+	case *slack.TableBlock:
+		rows := make([][]string, len(b.Rows))
+		for i, row := range b.Rows {
+			for _, cell := range row {
+				rows[i] = append(rows[i], mc.renderSlackTableCell(ctx, cell, mentions))
+			}
+		}
+		return renderHTMLTable("", rows), false
+	case *slack.DataTableBlock:
+		rows := make([][]string, len(b.Rows))
+		for i, row := range b.Rows {
+			for _, cell := range row {
+				rows[i] = append(rows[i], mc.renderSlackDataTableCell(ctx, cell, mentions))
+			}
+		}
+		return renderHTMLTable(html.EscapeString(b.Caption), rows), false
 	case *slack.ContextBlock:
 		var htmlText strings.Builder
 		var unsupported bool = false
@@ -407,6 +423,76 @@ func (mc *MessageConverter) renderSlackBlock(ctx context.Context, block slack.Bl
 			Msg("Unsupported Slack block")
 		return "<i>Slack message contains unsupported elements.</i>", true
 	}
+}
+
+// renderSlackTableCell renders one cell of a Slack table block. Cells are rich
+// text, so they keep their links, mentions and emphasis.
+func (mc *MessageConverter) renderSlackTableCell(ctx context.Context, cell *slack.RichTextBlock, mentions *event.Mentions) string {
+	if cell == nil {
+		return ""
+	}
+	var buf strings.Builder
+	mc.renderSlackRichTextElements(ctx, cell.Elements, mentions, 0, &buf)
+	return format.UnwrapSingleParagraph(buf.String())
+}
+
+// renderSlackDataTableCell renders one cell of a Slack data table block.
+func (mc *MessageConverter) renderSlackDataTableCell(ctx context.Context, cell slack.DataTableCell, mentions *event.Mentions) string {
+	switch c := cell.(type) {
+	case *slack.DataTableRawTextCell:
+		return html.EscapeString(c.Text)
+	case *slack.DataTableRawNumberCell:
+		if c.Text != "" {
+			return html.EscapeString(c.Text)
+		}
+		return html.EscapeString(strconv.FormatFloat(c.Value, 'f', -1, 64))
+	case *slack.DataTableRichTextCell:
+		var buf strings.Builder
+		mc.renderSlackRichTextElements(ctx, c.Elements, mentions, 0, &buf)
+		return format.UnwrapSingleParagraph(buf.String())
+	default:
+		return ""
+	}
+}
+
+// tableCellsAsText puts each table row on its own line, its cells separated by
+// " | ", before the HTML becomes the plain body.
+var tableCellsAsText = strings.NewReplacer(
+	"<table>", "<p>", "</table>", "</p>", "<caption>", "", "</caption>", "<br>",
+	"<thead>", "", "</thead>", "", "<tbody>", "", "</tbody>", "",
+	"<tr>", "", "</tr>", "<br>", "<th>", "", "<td>", "", "</th>", " | ", "</td>", " | ",
+)
+
+// renderHTMLTable writes rows of rendered cells as an HTML table. Slack shows
+// a table's first row as its header, so it becomes <thead>.
+func renderHTMLTable(caption string, rows [][]string) string {
+	var out strings.Builder
+	out.WriteString("<table>")
+	if caption != "" {
+		out.WriteString("<caption>" + caption + "</caption>")
+	}
+	for i, row := range rows {
+		cellTag := "td"
+		if i == 0 {
+			cellTag = "th"
+			out.WriteString("<thead>")
+		} else if i == 1 {
+			out.WriteString("<tbody>")
+		}
+		out.WriteString("<tr>")
+		for _, cell := range row {
+			out.WriteString("<" + cellTag + ">" + cell + "</" + cellTag + ">")
+		}
+		out.WriteString("</tr>")
+		if i == 0 {
+			out.WriteString("</thead>")
+		}
+	}
+	if len(rows) > 1 {
+		out.WriteString("</tbody>")
+	}
+	out.WriteString("</table>")
+	return out.String()
 }
 
 func getBlockquoteDepth(rawElem slack.RichTextElement) int {
@@ -552,7 +638,12 @@ func (mc *MessageConverter) blocksToHTML(ctx context.Context, blocks slack.Block
 		for _, block := range blocks.BlockSet {
 			text, unsupported := mc.renderSlackBlock(ctx, block, mentions)
 			if !(unsupported && lastBlockWasUnsupported) {
-				htmlText.WriteString(fmt.Sprintf("<p>%s</p>", text))
+				if strings.HasPrefix(text, "<table>") {
+					// A table can't sit inside a paragraph.
+					htmlText.WriteString(text)
+				} else {
+					htmlText.WriteString(fmt.Sprintf("<p>%s</p>", text))
+				}
 			}
 			lastBlockWasUnsupported = unsupported
 		}
@@ -724,6 +815,11 @@ func (mc *MessageConverter) slackBlocksToMatrix(ctx context.Context, portal *bri
 	}
 
 	content := format.HTMLToContent(htmlText.String())
+	if content.FormattedBody != "" && strings.Contains(content.FormattedBody, "<table>") {
+		// The plain body is what notifications and quotes show. The HTML parser
+		// has no tables, so it would run every cell together; keep them apart.
+		content.Body = format.HTMLToMarkdown(tableCellsAsText.Replace(content.FormattedBody))
+	}
 	content.Mentions = mentions
 	content.BeeperLinkPreviews = urlPreviews
 	return &bridgev2.ConvertedMessagePart{
